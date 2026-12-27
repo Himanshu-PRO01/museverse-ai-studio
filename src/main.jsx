@@ -25,7 +25,17 @@ function App() {
   const [mobileNav, setMobileNav] = useState(false);
 
   useEffect(() => {
-    fetch("/api/health").then(r => r.json()).then(setHealth).catch(() => setHealth({ ok: false }));
+    let cancelled = false;
+    const checkHealth = async () => {
+      try {
+        const response = await fetch(`/api/health?t=${Date.now()}`, { cache: "no-store", headers: { Accept: "application/json" } });
+        const data = await response.json();
+        if (!cancelled) setHealth({ ...data, providerConfigured: data.providerConfigured === true || data.providerConfigured === "true" || data.configured === true || data.connected === true });
+      } catch { if (!cancelled) setHealth({ ok: false, providerConfigured: false }); }
+    };
+    checkHealth();
+    const timer = setInterval(checkHealth, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
   }, []);
 
   const notify = (message, type = "info") => { setNotice(message); setNoticeType(type); };
