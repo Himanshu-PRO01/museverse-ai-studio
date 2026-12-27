@@ -12,8 +12,10 @@
  * Never put keys in code.
  */
 const DEFAULT_BASE_URL = "https://api.inferway.ai/v1";
-const IMAGE_MODELS = { Standard: "google/nano-banana-3-1k", High: "google/nano-banana-3-2k", Ultra: "google/nano-banana-3-4k" };
-const ALLOWED_IMAGE_MODELS = new Set([...Object.values(IMAGE_MODELS), "google/nano-banana-3-8k", "inferway/image-2.1-uncensored"]);
+const IMAGE_MODELS = { Standard: "inferway/image-2.1-uncensored", High: "inferway/image-2.1-uncensored", Ultra: "inferway/image-2.1-uncensored" };
+// Only the exact model from Inferway image docs example is trusted.
+// Nano Banana orders returned 503 "Video creation is temporarily paused" live.
+const ALLOWED_IMAGE_MODELS = new Set(["inferway/image-2.1-uncensored"]);
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "expired", "recovery_required"]);
 
 function json(body, status = 200) {
@@ -54,6 +56,7 @@ function providerError(status, data, env, rawText = "") {
   const code = safeDetail(err.code || data?.code || "", env);
   if (status === 401 || status === 403) return fail(`Inferway rejected the API key (${status})${detail ? `: ${detail}` : ""}. Check AI_API_KEY in Cloudflare secrets.`, 502, code);
   if (status === 402) return fail(`Inferway needs paid funds/credits for this generation (${status})${detail ? `: ${detail}` : "."}`, 402, code);
+  if (status === 503) return fail("Inferway is temporarily unavailable (503). Your exact request is saved — use Retry same request; it will reuse the same Idempotency-Key and will not create a duplicate order.", 503, code);
   if (status === 429) return fail(`Inferway rate limit reached (${status})${detail ? `: ${detail}` : ""}. Wait a bit and try again.`, 429, code);
   return fail(`Inferway rejected the request (${status})${detail ? `: ${detail}` : ". Check model, prompt and account limits."}`, status >= 400 && status < 500 ? status : 502, code);
 }
@@ -83,7 +86,7 @@ function buildPrompt(input) {
   if (input.referenceImage && input.identityLock) prompt += "\nKeep the same fictional character identity, face and appearance as the reference image.";
   return prompt.slice(0, 4000);
 }
-async function generateWithProvider(env, input) {
+async function generateWithProvider(env, input, idempotencyKey) {
   // Only documented image models are trusted. A video/unknown AI_IMAGE_MODEL
   // override is ignored: Inferway routes by model + fields, and a video model
   // (or video-only ref_image_* fields) returns "Video creation is paused".
@@ -98,7 +101,7 @@ async function generateWithProvider(env, input) {
   // NOTE: no ref_image_* / first_frame / duration_seconds here. Those are
   // video-only fields in Inferway docs and route the order to video creation.
   // Image docs support text prompt only; reference stays a prompt hint.
-  const data = await api(env, body, { "Idempotency-Key": crypto.randomUUID() });
+  const data = await api(env, body, { "Idempotency-Key": idempotencyKey });
   const id = data.id || data.interaction_id;
   if (!id) throw fail("Inferway accepted the request but returned no job ID.", 502);
   return { id, status: data.state || data.status || "queued", model, outputUrl: null, message: "Image generation started. Checking status automatically..." };
@@ -121,10 +124,12 @@ async function handleGenerate(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "Invalid JSON body." }, 400); }
   const { prompt, negativePrompt, aspectRatio, quality, referenceImage, identityLock } = body || {};
-  
+  const idempotencyKey = request.headers.get("Idempotency-Key") || "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) return json({ error: "Missing or invalid Idempotency-Key. Start a new generation." }, 400);
+
   if (typeof prompt !== "string" || prompt.trim().length < 3 || prompt.length > 4000) return json({ error: "Enter a prompt between 3 and 4000 characters." }, 400);
   try {
-    return json(await generateWithProvider(env, { prompt: prompt.trim(), negativePrompt: String(negativePrompt || "").slice(0, 2000), aspectRatio, quality, referenceImage, identityLock }));
+    return json(await generateWithProvider(env, { prompt: prompt.trim(), negativePrompt: String(negativePrompt || "").slice(0, 2000), aspectRatio, quality, referenceImage, identityLock }, idempotencyKey));
   } catch (error) { return json({ error: error?.publicMessage || "Generation failed. Check provider settings." }, error?.status || 502); }
 }
 async function handleStatus(request, env, url) {

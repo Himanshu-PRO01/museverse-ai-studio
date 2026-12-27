@@ -8,6 +8,8 @@ export async function onRequestPost({ request, env }) {
     return json({ error: "Invalid JSON body." }, 400);
   }
   const { prompt, negativePrompt, aspectRatio, quality, referenceImage, identityLock } = body || {};
+  const idempotencyKey = request.headers.get("Idempotency-Key") || "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) return json({ error: "Missing or invalid Idempotency-Key. Start a new generation." }, 400);
   if (typeof prompt !== "string" || prompt.trim().length < 3 || prompt.length > 4000) {
     return json({ error: "Enter a prompt between 3 and 4000 characters." }, 400);
   }
@@ -19,7 +21,7 @@ export async function onRequestPost({ request, env }) {
       quality,
       referenceImage,
       identityLock,
-    });
+    }, idempotencyKey);
     return json(result);
   } catch (error) {
     return json(

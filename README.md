@@ -10,7 +10,7 @@ Image generation uses the Inferway Interactions API (`POST /v1/interactions`, ba
 - Poll: `op=get` with `interaction_id` — the app polls `/api/status` automatically (every 5s) until `succeeded`/`failed`/`cancelled`/`expired`.
 - Result: `result.download_url` (time-limited; refresh by polling again).
 - Reference image: `op=prepare_upload` (`purpose=ref_image`, JPEG/PNG/WebP, max 10 MiB), raw-byte PUT to the returned `upload_url`, then `ref_image_1=<upload_id>` on create.
-- Default image models by quality: Standard `google/nano-banana-3-1k`, High `google/nano-banana-3-2k`, Ultra `google/nano-banana-3-4k` (sent with `aspect_ratio`). If `AI_IMAGE_MODEL=inferway/image-2.1-uncensored`, supported `width`/`height` sizes are sent instead.
+- Default image model: `inferway/image-2.1-uncensored` (exact Inferway docs example, sent with supported `width`/`height`).
 
 Docs: https://inferway.ai/docs/image
 
