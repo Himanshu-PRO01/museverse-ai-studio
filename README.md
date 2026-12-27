@@ -62,3 +62,10 @@ Designed for fictional adult characters and lawful creative content. Do not use 
 - Add file validation and moderation appropriate to the chosen provider and applicable law.
 - Restrict CORS to your frontend origin.
 - Add privacy policy and terms before accepting public users.
+
+## Cloudflare Pages deploy
+
+- Build: `npm run build` → `dist/` + `functions/` (Pages Functions mirror the Express API).
+- Upload the deploy zip (dist contents + `functions/`) via Workers & Pages → Create → Pages → Upload assets, or connect this repo with build command `npm run build` and output directory `dist`.
+- Add secrets in Pages project → Settings → Variables and Secrets: `AI_API_KEY`, `AI_API_BASE_URL`, `AI_IMAGE_ENDPOINT`, `AI_VIDEO_ENDPOINT`. Keys stay server-side in the Function; never commit them.
+- `/api/health` reports whether the provider is configured; `/api/generate` returns 503 until secrets are set.
