@@ -80,7 +80,50 @@ function buildPrompt(input) {
   if (input.referenceImage && input.identityLock) prompt += "\nKeep the same fictional character identity, face and appearance as the reference image.";
   return prompt.slice(0, 4000);
 }
+const CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
+function hasCloudflareAI(env) { return Boolean(env?.AI && typeof env.AI.run === "function"); }
+function bytesToBase64(bytes) {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+async function cloudflareImageToDataUrl(result) {
+  // Workers AI FLUX.1 schnell returns { image: "<base64 JPEG>" }.
+  if (result && typeof result.image === "string" && result.image) {
+    return result.image.startsWith("data:") ? result.image : `data:image/jpeg;base64,${result.image}`;
+  }
+  if (result instanceof Uint8Array) return `data:image/jpeg;base64,${bytesToBase64(result)}`;
+  if (result instanceof ArrayBuffer) return `data:image/jpeg;base64,${bytesToBase64(new Uint8Array(result))}`;
+  if (result && typeof result.arrayBuffer === "function") {
+    const bytes = new Uint8Array(await result.arrayBuffer());
+    if (bytes.length) return `data:image/jpeg;base64,${bytesToBase64(bytes)}`;
+  }
+  throw fail("Cloudflare Workers AI returned no image. Retry same request.", 502);
+}
+async function generateWithCloudflare(env, input, idempotencyKey) {
+  const ratioHint = input.aspectRatio ? `\nComposition: ${input.aspectRatio} aspect ratio.` : "";
+  const prompt = (buildPrompt(input) + ratioHint).slice(0, 2048);
+  let result;
+  try {
+    result = await env.AI.run(CLOUDFLARE_IMAGE_MODEL, { prompt, steps: 4 });
+  } catch (error) {
+    const detail = safeDetail(error?.message || error?.name || "", env);
+    throw fail(`Cloudflare Workers AI generation failed${detail ? `: ${detail}` : ""}. Your exact request is saved — use Retry same request.`, 502);
+  }
+  const outputUrl = await cloudflareImageToDataUrl(result);
+  return {
+    id: `cloudflare-${idempotencyKey}`,
+    status: "succeeded",
+    terminal: true,
+    provider: "cloudflare-workers-ai",
+    model: CLOUDFLARE_IMAGE_MODEL,
+    outputUrl,
+    message: "Generation complete with Cloudflare Workers AI (free daily allowance).",
+  };
+}
 export async function generateWithProvider(env, input, idempotencyKey) {
+  if (hasCloudflareAI(env)) return generateWithCloudflare(env, input, idempotencyKey);
   // Only documented image models are trusted. A video/unknown AI_IMAGE_MODEL
   // override is ignored: Inferway routes by model + fields, and a video model
   // (or video-only ref_image_* fields) returns "Video creation is paused".
@@ -101,6 +144,7 @@ export async function generateWithProvider(env, input, idempotencyKey) {
   return { id, status: data.state || data.status || "queued", model, outputUrl: null, message: "Image generation started. Checking status automatically..." };
 }
 export async function getGenerationStatus(env, id) {
+  if (String(id).startsWith("cloudflare-")) return { id, status: "succeeded", outputUrl: null, terminal: true, provider: "cloudflare-workers-ai", message: "Generation complete." };
   const data = await api(env, { op: "get", interaction_id: id });
   const state = data.state || data.status || "running";
   const outputUrl = data.result?.download_url || data.download_url || null;
@@ -111,5 +155,7 @@ export async function getGenerationStatus(env, id) {
   if (TERMINAL.has(state) && state !== "succeeded" && data.failure?.message) message += ` ${data.failure.message}`;
   return { id, status: state, outputUrl: state === "succeeded" ? outputUrl : null, terminal: TERMINAL.has(state), message };
 }
-export function providerConfigured(env) { return Boolean(env.AI_API_KEY); }
+export function providerConfigured(env) { return hasCloudflareAI(env) || Boolean(env.AI_API_KEY); }
+export function providerName(env) { return hasCloudflareAI(env) ? "cloudflare-workers-ai" : "inferway"; }
+export function providerModel(env) { return hasCloudflareAI(env) ? CLOUDFLARE_IMAGE_MODEL : (IMAGE_MODELS.High); }
 export function providerBaseUrl(env) { return resolveBaseUrl(env); }
