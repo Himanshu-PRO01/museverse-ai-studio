@@ -1,71 +1,44 @@
 # MuseVerse AI Studio
 
-A responsive AI image/video creation workspace with prompt controls, character-reference upload, an identity-lock toggle, gallery, and a server-side provider adapter.
+Responsive AI image/video creation workspace with prompt controls, character-reference upload, identity-lock toggle, gallery, and server-side Inferway integration.
 
-## Important: API provider integration
+## Inferway integration
 
-This project is a working UI + secure backend scaffold. **It is not connected to a specific AI provider yet.** Providers use different authentication, payload schemas, model IDs, asynchronous job polling, and output formats. Do not assume the generic adapter matches your provider. Share the provider name or official API docs and adapt `server/provider.js` to its exact contract.
+Image and video generation use the Inferway Interactions API (`POST /v1/interactions`, background jobs):
 
-## Run locally
+- Create: `op=create`, `mode=background`, `Idempotency-Key` header.
+- Poll: `op=get` with `interaction_id` — the app polls `/api/status` automatically (5s image, 15s video) until `succeeded`/`failed`/`cancelled`/`expired`.
+- Result: `result.download_url` (time-limited; refresh by polling again).
+- Reference image: `op=prepare_upload` (`purpose=ref_image`, JPEG/PNG/WebP, max 10 MiB), raw-byte PUT to the returned `upload_url`, then `ref_image_1=<upload_id>` on create — for both image and video.
+- Default image models by quality: Standard `google/nano-banana-3-1k`, High `google/nano-banana-3-2k`, Ultra `google/nano-banana-3-4k` (sent with `aspect_ratio`). If `AI_IMAGE_MODEL=inferway/image-2.1-uncensored`, supported `width`/`height` sizes are sent instead.
+- Default video model: `minimax/h3-2k`, `duration_seconds=4`. Video generation may require purchased Inferway funds (free/bonus credits may be refused with 402).
 
-1. Install Node.js 20 or newer.
-2. Copy `.env.example` to `.env`.
-3. Run `npm install`.
-4. Run `npm run dev`.
-5. Open the Vite URL printed in the terminal (usually http://localhost:5173).
+Docs: https://inferway.ai/docs/image · https://inferway.ai/docs/video
 
-The API server runs on port 8787.
+## Secrets (only one required)
 
-## Where to put the API key
+In Cloudflare Pages → project → Settings → Variables and Secrets:
 
-For local development, put the key in `.env`:
+- `AI_API_KEY` — required. Your Inferway API key.
+- `AI_API_BASE_URL` — optional, defaults to `https://api.inferway.ai/v1`.
+- `AI_IMAGE_MODEL`, `AI_VIDEO_MODEL`, `AI_VIDEO_DURATION_SECONDS` — optional overrides.
 
-```env
-AI_PROVIDER=your-provider
-AI_API_KEY=your_secret_key
-AI_API_BASE_URL=https://provider-api.example
-AI_IMAGE_ENDPOINT=/your/image/endpoint
-AI_VIDEO_ENDPOINT=/your/video/endpoint
-PORT=8787
-```
-
-Never commit `.env`. It is ignored by `.gitignore`. Never paste secrets into frontend React code, GitHub source files, issues, or chat.
-
-For deployment, the GitHub repository should contain source code only. Set the values above in your backend host's **Environment Variables / Secrets** settings (for example Render). GitHub Pages only serves static files and cannot safely run this Express backend or keep a private API key. Deploy the full app to a Node-compatible host, or deploy the frontend to GitHub Pages and the API server separately.
-
-## Deploy options
-
-### Recommended: one Node host (Render, Railway, etc.)
-- Push this repository to GitHub.
-- Create a Node web service from the repository.
-- Build command: `npm install && npm run build`
-- Start command: `npm start`
-- Add environment variables in the host dashboard.
-- Set `ALLOWED_ORIGIN` to your deployed site origin if you want to restrict CORS.
-
-### GitHub Pages
-GitHub Pages cannot host this Express API. To use Pages, host the React `dist` output on Pages and deploy the Express API separately. Configure a Vite API base URL/proxy strategy for your separate backend before deploying. Do not put the API key in GitHub Actions frontend build variables because Vite-exposed values become public client-side code.
-
-## Character identity lock
-
-The UI lets you upload a reference image and send it to the backend with `identityLock`. Actual identity consistency requires a provider/model that supports image references, character references, LoRA, or a similar feature. The uploaded image is currently held in browser memory for the current session and is not persisted to cloud storage.
-
-## Safety
-
-Designed for fictional adult characters and lawful creative content. Do not use it to create sexual content involving minors, non-consensual intimate imagery, or sexual deepfakes of real people.
-
-## Production checklist
-
-- Implement the exact provider request and response schema in `server/provider.js`.
-- Add provider-specific async job polling/webhooks if required.
-- Add authentication, rate limiting, quotas, durable job storage, and private object storage before public launch.
-- Add file validation and moderation appropriate to the chosen provider and applicable law.
-- Restrict CORS to your frontend origin.
-- Add privacy policy and terms before accepting public users.
+No `AI_IMAGE_ENDPOINT`/`AI_VIDEO_ENDPOINT` variables are needed. Never commit `.env` or keys; never paste keys into frontend code, GitHub, or chat.
 
 ## Cloudflare Pages deploy
 
-- Build: `npm run build` → `dist/` + `functions/` (Pages Functions mirror the Express API).
-- Upload the deploy zip (dist contents + `functions/`) via Workers & Pages → Create → Pages → Upload assets, or connect this repo with build command `npm run build` and output directory `dist`.
-- Add secrets in Pages project → Settings → Variables and Secrets: `AI_API_KEY`, `AI_API_BASE_URL`, `AI_IMAGE_ENDPOINT`, `AI_VIDEO_ENDPOINT`. Keys stay server-side in the Function; never commit them.
-- `/api/health` reports whether the provider is configured; `/api/generate` returns 503 until secrets are set.
+Dashboard direct uploads do not compile `functions/`, so the deploy zip contains the built site plus `_worker.js` at the root, which handles `/api/health`, `/api/generate`, `/api/status` and SPA fallback. `functions/api/` mirrors the same adapter for Git-connected Pages builds.
+
+1. `npm install && npm run build`
+2. Zip `dist/` contents + `_worker.js` (this is `museverse-deploy.zip`).
+3. Workers & Pages → project → Create deployment → Upload assets.
+4. Add `AI_API_KEY` secret, redeploy, verify `/api/health` shows `providerConfigured:true`.
+
+## Run locally
+
+1. Node.js 20+, `npm install`, copy `.env.example` to `.env`, set `AI_API_KEY`.
+2. `npm run dev` — Vite client plus Express API on port 8787 (same Inferway adapter).
+
+## Safety
+
+For fictional adult characters and lawful creative content only. No minors, non-consensual intimate imagery, or sexual deepfakes of real people. Add authentication, rate limiting and quotas before public launch.

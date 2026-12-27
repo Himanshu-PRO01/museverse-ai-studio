@@ -1,54 +1,105 @@
 /**
- * Cloudflare Pages provider adapter (server-side only).
- * Secrets come from Pages env: AI_API_KEY, AI_API_BASE_URL,
- * AI_IMAGE_ENDPOINT, AI_VIDEO_ENDPOINT. Never put keys in code.
- * Generic JSON adapter mirroring server/provider.js — adjust body,
- * headers, async job handling and response parsing to the chosen
- * provider's official API docs.
+ * Inferway provider adapter (server-side only).
+ * Docs: https://inferway.ai/docs/image and https://inferway.ai/docs/video
+ * Only AI_API_KEY is required; AI_API_BASE_URL defaults to Inferway.
+ * Optional overrides: AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_VIDEO_DURATION_SECONDS.
+ * Never put keys in code.
  */
-export async function generateWithProvider(env, input) {
-  const endpoint = input.mode === "image" ? env.AI_IMAGE_ENDPOINT : env.AI_VIDEO_ENDPOINT;
-  if (!endpoint) {
-    const error = new Error("Provider endpoint is not configured.");
-    error.publicMessage = `Set ${input.mode === "image" ? "AI_IMAGE_ENDPOINT" : "AI_VIDEO_ENDPOINT"} in Cloudflare Pages secrets after choosing your provider.`;
-    error.status = 503;
-    throw error;
-  }
-  const url = new URL(endpoint, env.AI_API_BASE_URL);
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.AI_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      prompt: input.prompt,
-      negative_prompt: input.negativePrompt,
-      aspect_ratio: input.aspectRatio,
-      quality: input.quality,
-      reference_image: input.referenceImage || undefined,
-      identity_lock: input.identityLock,
-    }),
-  });
-  if (!response.ok) {
-    await response.text().catch(() => "");
-    const error = new Error(`Provider returned ${response.status}`);
-    error.publicMessage = `Provider rejected the request (${response.status}). Check its API schema, model access, and account limits.`;
-    error.status = 502;
-    throw error;
-  }
-  const data = await response.json().catch(() => ({}));
-  return {
-    id: data.id || data.job_id || `job-${Date.now()}`,
-    status: data.status || "submitted",
-    outputUrl: data.output_url || data.url || data.image_url || data.video_url || null,
-    message: data.message || "Request accepted. If your provider uses asynchronous jobs, add polling here.",
-  };
-}
+export const DEFAULT_BASE_URL = "https://api.inferway.ai/v1";
+const IMAGE_MODELS = { Standard: "google/nano-banana-3-1k", High: "google/nano-banana-3-2k", Ultra: "google/nano-banana-3-4k" };
+const DEFAULT_VIDEO_MODEL = "minimax/h3-2k";
+const TERMINAL = new Set(["succeeded", "failed", "cancelled", "expired", "recovery_required"]);
 
 export function json(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }
+function baseUrl(env) { return String(env.AI_API_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, ""); }
+function fail(message, status = 502, code) { const e = new Error(message); e.publicMessage = message; e.status = status; e.code = code; return e; }
+function providerError(status, data) {
+  const err = data?.error && typeof data.error === "object" ? data.error : {};
+  const detail = err.message || data?.message || data?.detail || "";
+  const code = err.code || data?.code || "";
+  if (status === 401 || status === 403) return fail("Inferway rejected the API key. Check AI_API_KEY in Cloudflare secrets.", 502, code);
+  if (status === 402) return fail(`Inferway needs paid funds/credits for this generation${detail ? `: ${detail}` : "."}`, 402, code);
+  if (status === 429) return fail("Inferway rate limit reached. Wait a bit and try again.", 429, code);
+  return fail(`Inferway rejected the request (${status})${detail ? `: ${detail}` : ". Check model, prompt and account limits."}`, status >= 400 && status < 500 ? status : 502, code);
+}
+async function api(env, body, extraHeaders = {}) {
+  if (!env.AI_API_KEY) throw fail("Provider is not configured yet. Add AI_API_KEY in Cloudflare Pages Settings > Variables and Secrets.", 503);
+  let response;
+  try {
+    response = await fetch(`${baseUrl(env)}/interactions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.AI_API_KEY}`, "Content-Type": "application/json", ...extraHeaders },
+      body: JSON.stringify(body),
+    });
+  } catch { throw fail("Could not reach Inferway. Check AI_API_BASE_URL and try again.", 502); }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw providerError(response.status, data);
+  return data;
+}
+function parseDataUrl(value) {
+  if (!value) return null;
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(value));
+  if (!m) throw fail("Reference image must be a JPEG, PNG or WebP file.", 400);
+  const binary = atob(m[2]);
+  if (binary.length > 10 * 1024 * 1024) throw fail("Reference image must be 10 MB or smaller.", 400);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return { contentType: m[1], bytes };
+}
+async function uploadReference(env, referenceImage) {
+  const parsed = parseDataUrl(referenceImage);
+  if (!parsed) return null;
+  const ticket = await api(env, { op: "prepare_upload", purpose: "ref_image", content_type: parsed.contentType, content_length: parsed.bytes.length });
+  if (!ticket.upload_url) throw fail("Inferway did not return a reference upload URL.", 502);
+  const uploadUrl = ticket.upload_url.startsWith("http") ? ticket.upload_url
+    : ticket.upload_url.startsWith("/") ? new URL(ticket.upload_url, new URL(baseUrl(env)).origin).href
+    : `${baseUrl(env)}/${ticket.upload_url.replace(/^\/+/, "")}`;
+  const put = await fetch(uploadUrl, { method: "PUT", headers: { Authorization: `Bearer ${env.AI_API_KEY}`, "Content-Type": parsed.contentType }, body: parsed.bytes });
+  const receipt = await put.json().catch(() => ({}));
+  if (!put.ok) throw providerError(put.status, receipt);
+  const uploadId = receipt.upload_id || receipt.id || ticket.upload_id;
+  if (!uploadId) throw fail("Inferway reference upload did not return an upload ID.", 502);
+  return uploadId;
+}
+function buildPrompt(input) {
+  let prompt = input.prompt;
+  if (input.negativePrompt) prompt += `\nAvoid: ${input.negativePrompt}`;
+  if (input.referenceImage && input.identityLock) prompt += "\nKeep the same fictional character identity, face and appearance as the reference image.";
+  if (input.mode === "video" && input.aspectRatio) prompt += `\nFrame the video in ${input.aspectRatio} aspect ratio.`;
+  return prompt.slice(0, 4000);
+}
+export async function generateWithProvider(env, input) {
+  const model = input.mode === "image"
+    ? (env.AI_IMAGE_MODEL || IMAGE_MODELS[input.quality] || IMAGE_MODELS.High)
+    : (env.AI_VIDEO_MODEL || DEFAULT_VIDEO_MODEL);
+  const body = { op: "create", mode: "background", model, prompt: buildPrompt(input) };
+  if (input.mode === "image") {
+    if (model.startsWith("inferway/image-")) {
+      const sizes = { "1:1": [1024, 1024], "3:2": [1024, 768], "4:5": [768, 1024], "9:16": [720, 1280], "16:9": [1280, 720] };
+      const [width, height] = sizes[input.aspectRatio] || sizes["9:16"];
+      body.width = width; body.height = height;
+    } else body.aspect_ratio = input.aspectRatio || "9:16";
+  } else {
+    const duration = Number(env.AI_VIDEO_DURATION_SECONDS || 4);
+    body.duration_seconds = Number.isInteger(duration) && duration > 0 ? duration : 4;
+  }
+  if (input.referenceImage) body.ref_image_1 = await uploadReference(env, input.referenceImage);
+  const data = await api(env, body, { "Idempotency-Key": crypto.randomUUID() });
+  const id = data.id || data.interaction_id;
+  if (!id) throw fail("Inferway accepted the request but returned no job ID.", 502);
+  return { id, status: data.state || data.status || "queued", mode: input.mode, model, outputUrl: null, message: `${input.mode === "image" ? "Image" : "Video"} generation started. Checking status automatically...` };
+}
+export async function getGenerationStatus(env, id, mode) {
+  const data = await api(env, { op: "get", interaction_id: id });
+  const state = data.state || data.status || "running";
+  const outputUrl = data.result?.download_url || data.download_url || null;
+  let message = state === "queued" ? (data.queue?.position ? `Queued - position ${data.queue.position}.` : "Queued...")
+    : state === "running" ? "Generating..."
+    : state === "succeeded" ? "Generation complete."
+    : `Generation ${state}.`;
+  if (TERMINAL.has(state) && state !== "succeeded" && data.failure?.message) message += ` ${data.failure.message}`;
+  return { id, status: state, mode: mode || null, outputUrl: state === "succeeded" ? outputUrl : null, terminal: TERMINAL.has(state), message };
+}
+export function providerConfigured(env) { return Boolean(env.AI_API_KEY); }

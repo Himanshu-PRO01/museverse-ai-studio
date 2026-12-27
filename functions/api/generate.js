@@ -12,12 +12,6 @@ export async function onRequestPost({ request, env }) {
   if (typeof prompt !== "string" || prompt.trim().length < 3 || prompt.length > 4000) {
     return json({ error: "Enter a prompt between 3 and 4000 characters." }, 400);
   }
-  if (!env.AI_API_KEY || !env.AI_API_BASE_URL) {
-    return json(
-      { error: "Provider is not configured yet. Add AI_API_KEY and AI_API_BASE_URL in Cloudflare Pages Settings → Variables and Secrets." },
-      503
-    );
-  }
   try {
     const result = await generateWithProvider(env, {
       mode,

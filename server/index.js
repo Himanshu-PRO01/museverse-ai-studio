@@ -3,7 +3,7 @@ import express from "express";
 import cors from "cors";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { generateWithProvider } from "./provider.js";
+import { generateWithProvider, getGenerationStatus } from "./provider.js";
 
 const app = express();
 const port = Number(process.env.PORT || 8787);
@@ -15,7 +15,7 @@ app.use(express.json({ limit: "12mb" }));
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
-    providerConfigured: Boolean(process.env.AI_API_KEY && process.env.AI_API_BASE_URL),
+    providerConfigured: Boolean(process.env.AI_API_KEY), provider: "inferway",
     message: "MuseVerse server is running"
   });
 });
@@ -27,9 +27,6 @@ app.post("/api/generate", async (req, res) => {
     if (typeof prompt !== "string" || prompt.trim().length < 3 || prompt.length > 4000) {
       return res.status(400).json({ error: "Enter a prompt between 3 and 4000 characters." });
     }
-    if (!process.env.AI_API_KEY || !process.env.AI_API_BASE_URL) {
-      return res.status(503).json({ error: "Provider is not configured yet. Add your API key and provider base URL to the server environment variables." });
-    }
     const result = await generateWithProvider({
       mode, prompt: prompt.trim(), negativePrompt: String(negativePrompt || "").slice(0, 2000),
       aspectRatio, quality, referenceImage, identityLock
@@ -37,10 +34,15 @@ app.post("/api/generate", async (req, res) => {
     res.json(result);
   } catch (error) {
     console.error("Generation request failed:", error?.message || "Unknown error");
-    res.status(502).json({ error: error?.publicMessage || "The provider request failed. Check server logs and provider settings." });
+    res.status(error?.status || 502).json({ error: error?.publicMessage || "The provider request failed. Check server logs and provider settings." });
   }
 });
 
+app.get("/api/status", async (req, res) => {
+  if (!req.query.id) return res.status(400).json({ error: "Missing job id." });
+  try { res.json(await getGenerationStatus(String(req.query.id), req.query.mode)); }
+  catch (error) { res.status(error?.status || 502).json({ error: error?.publicMessage || "Could not check generation status." }); }
+});
 const clientDist = path.resolve(__dirname, "../dist");
 app.use(express.static(clientDist));
 app.get("*", (_req, res) => res.sendFile(path.join(clientDist, "index.html")));

@@ -5,3 +5,4 @@ dist
 !.env.example
 .DS_Store
 museverse-deploy.zip
+museverse-project.zip
