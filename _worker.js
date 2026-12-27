@@ -13,6 +13,7 @@
  */
 const DEFAULT_BASE_URL = "https://api.inferway.ai/v1";
 const IMAGE_MODELS = { Standard: "google/nano-banana-3-1k", High: "google/nano-banana-3-2k", Ultra: "google/nano-banana-3-4k" };
+const ALLOWED_IMAGE_MODELS = new Set([...Object.values(IMAGE_MODELS), "google/nano-banana-3-8k", "inferway/image-2.1-uncensored"]);
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "expired", "recovery_required"]);
 
 function json(body, status = 200) {
@@ -76,39 +77,6 @@ async function api(env, body, extraHeaders = {}) {
   if (!response.ok) throw providerError(response.status, data, env, rawText);
   return data;
 }
-function parseDataUrl(value) {
-  if (!value) return null;
-  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(value));
-  if (!m) throw fail("Reference image must be a JPEG, PNG or WebP file.", 400);
-  const binary = atob(m[2]);
-  if (binary.length > 10 * 1024 * 1024) throw fail("Reference image must be 10 MB or smaller.", 400);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return { contentType: m[1], bytes };
-}
-async function uploadReference(env, referenceImage) {
-  const parsed = parseDataUrl(referenceImage);
-  if (!parsed) return null;
-  const ticket = await api(env, { op: "prepare_upload", purpose: "ref_image", content_type: parsed.contentType, content_length: parsed.bytes.length });
-  if (!ticket.upload_url) throw fail("Inferway did not return a reference upload URL.", 502);
-  const uploadUrl = ticket.upload_url.startsWith("http") ? ticket.upload_url
-    : ticket.upload_url.startsWith("/") ? new URL(ticket.upload_url, new URL(baseUrl(env)).origin).href
-    : `${baseUrl(env)}/${ticket.upload_url.replace(/^\/+/, "")}`;
-  let put;
-  try {
-    put = await fetch(uploadUrl, { method: "PUT", headers: { Authorization: `Bearer ${env.AI_API_KEY}`, "Content-Type": parsed.contentType }, body: parsed.bytes });
-  } catch (error) {
-    const reason = safeDetail(error?.cause?.code || error?.code || error?.name || error?.message || "network error", env);
-    throw fail(`Could not reach Inferway reference upload${reason ? ` (${reason})` : ""}. Try again.`, 502);
-  }
-  const receiptText = await put.text().catch(() => "");
-  let receipt = {};
-  try { receipt = receiptText ? JSON.parse(receiptText) : {}; } catch { receipt = {}; }
-  if (!put.ok) throw providerError(put.status, receipt, env, receiptText);
-  const uploadId = receipt.upload_id || receipt.id || ticket.upload_id;
-  if (!uploadId) throw fail("Inferway reference upload did not return an upload ID.", 502);
-  return uploadId;
-}
 function buildPrompt(input) {
   let prompt = input.prompt;
   if (input.negativePrompt) prompt += `\nAvoid: ${input.negativePrompt}`;
@@ -116,14 +84,20 @@ function buildPrompt(input) {
   return prompt.slice(0, 4000);
 }
 async function generateWithProvider(env, input) {
-  const model = env.AI_IMAGE_MODEL || IMAGE_MODELS[input.quality] || IMAGE_MODELS.High;
+  // Only documented image models are trusted. A video/unknown AI_IMAGE_MODEL
+  // override is ignored: Inferway routes by model + fields, and a video model
+  // (or video-only ref_image_* fields) returns "Video creation is paused".
+  const requested = String(env.AI_IMAGE_MODEL || "").trim();
+  const model = ALLOWED_IMAGE_MODELS.has(requested) ? requested : (IMAGE_MODELS[input.quality] || IMAGE_MODELS.High);
   const body = { op: "create", mode: "background", model, prompt: buildPrompt(input) };
   if (model.startsWith("inferway/image-")) {
     const sizes = { "1:1": [1024, 1024], "3:2": [1024, 768], "4:5": [768, 1024], "9:16": [720, 1280], "16:9": [1280, 720] };
     const [width, height] = sizes[input.aspectRatio] || sizes["9:16"];
     body.width = width; body.height = height;
   } else body.aspect_ratio = input.aspectRatio || "9:16";
-  if (input.referenceImage) body.ref_image_1 = await uploadReference(env, input.referenceImage);
+  // NOTE: no ref_image_* / first_frame / duration_seconds here. Those are
+  // video-only fields in Inferway docs and route the order to video creation.
+  // Image docs support text prompt only; reference stays a prompt hint.
   const data = await api(env, body, { "Idempotency-Key": crypto.randomUUID() });
   const id = data.id || data.interaction_id;
   if (!id) throw fail("Inferway accepted the request but returned no job ID.", 502);
