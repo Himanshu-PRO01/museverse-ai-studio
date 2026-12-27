@@ -73,7 +73,7 @@ function App() {
       const response = await fetch("/api/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": saved.idempotencyKey },
-        body: JSON.stringify(saved.payload)
+        body: JSON.stringify({ ...saved.payload, idempotencyKey: saved.idempotencyKey })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Generation failed.");

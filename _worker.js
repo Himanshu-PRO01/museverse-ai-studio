@@ -124,7 +124,7 @@ async function handleGenerate(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "Invalid JSON body." }, 400); }
   const { prompt, negativePrompt, aspectRatio, quality, referenceImage, identityLock } = body || {};
-  const idempotencyKey = request.headers.get("Idempotency-Key") || "";
+  const idempotencyKey = request.headers.get("Idempotency-Key") || body?.idempotencyKey || "";
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) return json({ error: "Missing or invalid Idempotency-Key. Start a new generation." }, 400);
 
   if (typeof prompt !== "string" || prompt.trim().length < 3 || prompt.length > 4000) return json({ error: "Enter a prompt between 3 and 4000 characters." }, 400);
@@ -150,7 +150,14 @@ export default {
     if (url.pathname === "/api/status") return handleStatus(request, env, url);
     if (url.pathname.startsWith("/api/")) return json({ error: "Not found." }, 404);
     const assetResponse = await env.ASSETS.fetch(request);
-    if (assetResponse.status !== 404) return assetResponse;
+    if (assetResponse.status !== 404) {
+      if ((assetResponse.headers.get("Content-Type") || "").includes("text/html")) {
+        const headers = new Headers(assetResponse.headers);
+        headers.set("Cache-Control", "no-store");
+        return new Response(assetResponse.body, { status: assetResponse.status, headers });
+      }
+      return assetResponse;
+    }
     const accept = request.headers.get("Accept") || "";
     const looksLikeFile = /\.[a-z0-9]+$/i.test(url.pathname);
     if (request.method === "GET" && !looksLikeFile && accept.includes("text/html")) {
