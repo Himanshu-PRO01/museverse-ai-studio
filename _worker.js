@@ -18,6 +18,15 @@ const IMAGE_MODELS = { Standard: "inferway/image-2.1-uncensored", High: "inferwa
 const ALLOWED_IMAGE_MODELS = new Set(["inferway/image-2.1-uncensored"]);
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "expired", "recovery_required"]);
 
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Cached/older frontends may omit the key. Never reject for that: use the
+// exact client key when valid (retry stays idempotent), else mint one here.
+function resolveIdempotencyKey(request, body) {
+  const supplied = request.headers.get("Idempotency-Key") || body?.idempotencyKey || "";
+  return UUID_RE.test(supplied) ? supplied : crypto.randomUUID();
+}
+
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }
@@ -169,8 +178,7 @@ async function handleGenerate(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: "Invalid JSON body." }, 400); }
   const { prompt, negativePrompt, aspectRatio, quality, referenceImage, identityLock } = body || {};
-  const idempotencyKey = request.headers.get("Idempotency-Key") || body?.idempotencyKey || "";
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) return json({ error: "Missing or invalid Idempotency-Key. Start a new generation." }, 400);
+  const idempotencyKey = resolveIdempotencyKey(request, body);
 
   if (typeof prompt !== "string" || prompt.trim().length < 3 || prompt.length > 4000) return json({ error: "Enter a prompt between 3 and 4000 characters." }, 400);
   try {
@@ -196,7 +204,8 @@ export default {
     if (url.pathname.startsWith("/api/")) return json({ error: "Not found." }, 404);
     const assetResponse = await env.ASSETS.fetch(request);
     if (assetResponse.status !== 404) {
-      if ((assetResponse.headers.get("Content-Type") || "").includes("text/html")) {
+      const type = assetResponse.headers.get("Content-Type") || "";
+      if (type.includes("text/html") || type.includes("javascript") || /\.m?js$/i.test(url.pathname)) {
         const headers = new Headers(assetResponse.headers);
         headers.set("Cache-Control", "no-store");
         return new Response(assetResponse.body, { status: assetResponse.status, headers });
@@ -206,7 +215,10 @@ export default {
     const accept = request.headers.get("Accept") || "";
     const looksLikeFile = /\.[a-z0-9]+$/i.test(url.pathname);
     if (request.method === "GET" && !looksLikeFile && accept.includes("text/html")) {
-      return env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), request));
+      const fallback = await env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), request));
+      const headers = new Headers(fallback.headers);
+      headers.set("Cache-Control", "no-store");
+      return new Response(fallback.body, { status: fallback.status, headers });
     }
     return assetResponse;
   },

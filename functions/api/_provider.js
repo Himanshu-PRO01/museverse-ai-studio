@@ -12,6 +12,15 @@ const IMAGE_MODELS = { Standard: "inferway/image-2.1-uncensored", High: "inferwa
 const ALLOWED_IMAGE_MODELS = new Set(["inferway/image-2.1-uncensored"]);
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "expired", "recovery_required"]);
 
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Cached/older frontends may omit the key. Never reject for that: use the
+// exact client key when valid (retry stays idempotent), else mint one here.
+export function resolveIdempotencyKey(request, body) {
+  const supplied = request.headers.get("Idempotency-Key") || body?.idempotencyKey || "";
+  return UUID_RE.test(supplied) ? supplied : crypto.randomUUID();
+}
+
 export function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }
