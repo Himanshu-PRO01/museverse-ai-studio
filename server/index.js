@@ -22,13 +22,12 @@ app.get("/api/health", (_req, res) => {
 
 app.post("/api/generate", async (req, res) => {
   try {
-    const { mode, prompt, negativePrompt, aspectRatio, quality, referenceImage, identityLock } = req.body || {};
-    if (!["image", "video"].includes(mode)) return res.status(400).json({ error: "Mode must be image or video." });
+    const { prompt, negativePrompt, aspectRatio, quality, referenceImage, identityLock } = req.body || {};
     if (typeof prompt !== "string" || prompt.trim().length < 3 || prompt.length > 4000) {
       return res.status(400).json({ error: "Enter a prompt between 3 and 4000 characters." });
     }
     const result = await generateWithProvider({
-      mode, prompt: prompt.trim(), negativePrompt: String(negativePrompt || "").slice(0, 2000),
+      prompt: prompt.trim(), negativePrompt: String(negativePrompt || "").slice(0, 2000),
       aspectRatio, quality, referenceImage, identityLock
     });
     res.json(result);
@@ -40,7 +39,7 @@ app.post("/api/generate", async (req, res) => {
 
 app.get("/api/status", async (req, res) => {
   if (!req.query.id) return res.status(400).json({ error: "Missing job id." });
-  try { res.json(await getGenerationStatus(String(req.query.id), req.query.mode)); }
+  try { res.json(await getGenerationStatus(String(req.query.id))); }
   catch (error) { res.status(error?.status || 502).json({ error: error?.publicMessage || "Could not check generation status." }); }
 });
 const clientDist = path.resolve(__dirname, "../dist");

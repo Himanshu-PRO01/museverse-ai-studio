@@ -1,13 +1,12 @@
 /**
  * Inferway provider adapter (server-side only).
- * Docs: https://inferway.ai/docs/image and https://inferway.ai/docs/video
+ * Docs: https://inferway.ai/docs/image
  * Only AI_API_KEY is required; AI_API_BASE_URL defaults to Inferway.
- * Optional overrides: AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_VIDEO_DURATION_SECONDS.
+ * Optional override: AI_IMAGE_MODEL.
  * Never put keys in code.
  */
 export const DEFAULT_BASE_URL = "https://api.inferway.ai/v1";
 const IMAGE_MODELS = { Standard: "google/nano-banana-3-1k", High: "google/nano-banana-3-2k", Ultra: "google/nano-banana-3-4k" };
-const DEFAULT_VIDEO_MODEL = "minimax/h3-2k";
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "expired", "recovery_required"]);
 
 export function json(body, status = 200) {
@@ -108,31 +107,23 @@ function buildPrompt(input) {
   let prompt = input.prompt;
   if (input.negativePrompt) prompt += `\nAvoid: ${input.negativePrompt}`;
   if (input.referenceImage && input.identityLock) prompt += "\nKeep the same fictional character identity, face and appearance as the reference image.";
-  if (input.mode === "video" && input.aspectRatio) prompt += `\nFrame the video in ${input.aspectRatio} aspect ratio.`;
   return prompt.slice(0, 4000);
 }
 export async function generateWithProvider(env, input) {
-  const model = input.mode === "image"
-    ? (env.AI_IMAGE_MODEL || IMAGE_MODELS[input.quality] || IMAGE_MODELS.High)
-    : (env.AI_VIDEO_MODEL || DEFAULT_VIDEO_MODEL);
+  const model = env.AI_IMAGE_MODEL || IMAGE_MODELS[input.quality] || IMAGE_MODELS.High;
   const body = { op: "create", mode: "background", model, prompt: buildPrompt(input) };
-  if (input.mode === "image") {
-    if (model.startsWith("inferway/image-")) {
-      const sizes = { "1:1": [1024, 1024], "3:2": [1024, 768], "4:5": [768, 1024], "9:16": [720, 1280], "16:9": [1280, 720] };
-      const [width, height] = sizes[input.aspectRatio] || sizes["9:16"];
-      body.width = width; body.height = height;
-    } else body.aspect_ratio = input.aspectRatio || "9:16";
-  } else {
-    const duration = Number(env.AI_VIDEO_DURATION_SECONDS || 4);
-    body.duration_seconds = Number.isInteger(duration) && duration > 0 ? duration : 4;
-  }
+  if (model.startsWith("inferway/image-")) {
+    const sizes = { "1:1": [1024, 1024], "3:2": [1024, 768], "4:5": [768, 1024], "9:16": [720, 1280], "16:9": [1280, 720] };
+    const [width, height] = sizes[input.aspectRatio] || sizes["9:16"];
+    body.width = width; body.height = height;
+  } else body.aspect_ratio = input.aspectRatio || "9:16";
   if (input.referenceImage) body.ref_image_1 = await uploadReference(env, input.referenceImage);
   const data = await api(env, body, { "Idempotency-Key": crypto.randomUUID() });
   const id = data.id || data.interaction_id;
   if (!id) throw fail("Inferway accepted the request but returned no job ID.", 502);
-  return { id, status: data.state || data.status || "queued", mode: input.mode, model, outputUrl: null, message: `${input.mode === "image" ? "Image" : "Video"} generation started. Checking status automatically...` };
+  return { id, status: data.state || data.status || "queued", model, outputUrl: null, message: "Image generation started. Checking status automatically..." };
 }
-export async function getGenerationStatus(env, id, mode) {
+export async function getGenerationStatus(env, id) {
   const data = await api(env, { op: "get", interaction_id: id });
   const state = data.state || data.status || "running";
   const outputUrl = data.result?.download_url || data.download_url || null;
@@ -141,7 +132,7 @@ export async function getGenerationStatus(env, id, mode) {
     : state === "succeeded" ? "Generation complete."
     : `Generation ${state}.`;
   if (TERMINAL.has(state) && state !== "succeeded" && data.failure?.message) message += ` ${data.failure.message}`;
-  return { id, status: state, mode: mode || null, outputUrl: state === "succeeded" ? outputUrl : null, terminal: TERMINAL.has(state), message };
+  return { id, status: state, outputUrl: state === "succeeded" ? outputUrl : null, terminal: TERMINAL.has(state), message };
 }
 export function providerConfigured(env) { return Boolean(env.AI_API_KEY); }
 export function providerBaseUrl(env) { return resolveBaseUrl(env); }

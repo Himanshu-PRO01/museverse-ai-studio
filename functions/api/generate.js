@@ -7,14 +7,12 @@ export async function onRequestPost({ request, env }) {
   } catch {
     return json({ error: "Invalid JSON body." }, 400);
   }
-  const { mode, prompt, negativePrompt, aspectRatio, quality, referenceImage, identityLock } = body || {};
-  if (!["image", "video"].includes(mode)) return json({ error: "Mode must be image or video." }, 400);
+  const { prompt, negativePrompt, aspectRatio, quality, referenceImage, identityLock } = body || {};
   if (typeof prompt !== "string" || prompt.trim().length < 3 || prompt.length > 4000) {
     return json({ error: "Enter a prompt between 3 and 4000 characters." }, 400);
   }
   try {
     const result = await generateWithProvider(env, {
-      mode,
       prompt: prompt.trim(),
       negativePrompt: String(negativePrompt || "").slice(0, 2000),
       aspectRatio,

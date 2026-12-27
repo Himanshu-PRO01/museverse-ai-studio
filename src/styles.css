@@ -13,4 +13,3 @@ body{background:radial-gradient(ellipse at 75% -10%,rgba(147,92,231,.28),transpa
 .content{padding-top:40px}
 @media(max-width:800px){.hero h1{font-size:36px}.hero{min-height:272px}}
 
-.result-preview video{width:100%;height:100%;object-fit:contain;background:#000}.gallery-card>video{width:100%;aspect-ratio:4/3;object-fit:cover;background:#000}
