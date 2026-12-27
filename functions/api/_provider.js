@@ -13,15 +13,42 @@ const TERMINAL = new Set(["succeeded", "failed", "cancelled", "expired", "recove
 export function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }
-function baseUrl(env) { return String(env.AI_API_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, ""); }
+function resolveBaseUrl(env) {
+  const raw = String(env?.AI_API_BASE_URL || "").trim().replace(/^["']|["']$/g, "").trim();
+  if (!raw) return { url: DEFAULT_BASE_URL, ignored: false };
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    // Only trust an https Inferway host. Anything else (swapped name/value,
+    // missing scheme, typo, another service) is ignored rather than breaking
+    // generation; the documented default is used instead.
+    if (parsed.protocol !== "https:" || !(host === "inferway.ai" || host.endsWith(".inferway.ai"))) {
+      return { url: DEFAULT_BASE_URL, ignored: true };
+    }
+    if (host === "inferway.ai" || host === "www.inferway.ai") return { url: DEFAULT_BASE_URL, ignored: false };
+    let path = parsed.pathname.replace(/\/+$/, "");
+    if (!path) path = "/v1";
+    if (path.endsWith("/interactions")) path = path.slice(0, -"/interactions".length) || "/v1";
+    return { url: `${parsed.origin}${path}`, ignored: false };
+  } catch {
+    return { url: DEFAULT_BASE_URL, ignored: true };
+  }
+}
+function baseUrl(env) { return resolveBaseUrl(env).url; }
+function safeDetail(value, env) {
+  let text = typeof value === "string" ? value : "";
+  const key = String(env?.AI_API_KEY || "");
+  if (key) text = text.split(key).join("[redacted]");
+  return text.replace(/Bearer\s+[^\s"']+/gi, "Bearer [redacted]").replace(/\s+/g, " ").trim().slice(0, 300);
+}
 function fail(message, status = 502, code) { const e = new Error(message); e.publicMessage = message; e.status = status; e.code = code; return e; }
-function providerError(status, data) {
+function providerError(status, data, env, rawText = "") {
   const err = data?.error && typeof data.error === "object" ? data.error : {};
-  const detail = err.message || data?.message || data?.detail || "";
-  const code = err.code || data?.code || "";
-  if (status === 401 || status === 403) return fail("Inferway rejected the API key. Check AI_API_KEY in Cloudflare secrets.", 502, code);
-  if (status === 402) return fail(`Inferway needs paid funds/credits for this generation${detail ? `: ${detail}` : "."}`, 402, code);
-  if (status === 429) return fail("Inferway rate limit reached. Wait a bit and try again.", 429, code);
+  const detail = safeDetail(err.message || data?.message || data?.detail || rawText || "", env);
+  const code = safeDetail(err.code || data?.code || "", env);
+  if (status === 401 || status === 403) return fail(`Inferway rejected the API key (${status})${detail ? `: ${detail}` : ""}. Check AI_API_KEY in Cloudflare secrets.`, 502, code);
+  if (status === 402) return fail(`Inferway needs paid funds/credits for this generation (${status})${detail ? `: ${detail}` : "."}`, 402, code);
+  if (status === 429) return fail(`Inferway rate limit reached (${status})${detail ? `: ${detail}` : ""}. Wait a bit and try again.`, 429, code);
   return fail(`Inferway rejected the request (${status})${detail ? `: ${detail}` : ". Check model, prompt and account limits."}`, status >= 400 && status < 500 ? status : 502, code);
 }
 async function api(env, body, extraHeaders = {}) {
@@ -33,9 +60,15 @@ async function api(env, body, extraHeaders = {}) {
       headers: { Authorization: `Bearer ${env.AI_API_KEY}`, "Content-Type": "application/json", ...extraHeaders },
       body: JSON.stringify(body),
     });
-  } catch { throw fail("Could not reach Inferway. Check AI_API_BASE_URL and try again.", 502); }
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw providerError(response.status, data);
+  } catch (error) {
+    const reason = safeDetail(error?.cause?.code || error?.code || error?.name || error?.message || "network error", env);
+    const host = new URL(baseUrl(env)).host;
+    throw fail(`Could not reach Inferway at ${host}${reason ? ` (${reason})` : ""}. Try again; AI_API_BASE_URL is validated automatically.`, 502);
+  }
+  const rawText = await response.text().catch(() => "");
+  let data = {};
+  try { data = rawText ? JSON.parse(rawText) : {}; } catch { data = {}; }
+  if (!response.ok) throw providerError(response.status, data, env, rawText);
   return data;
 }
 function parseDataUrl(value) {
@@ -56,9 +89,17 @@ async function uploadReference(env, referenceImage) {
   const uploadUrl = ticket.upload_url.startsWith("http") ? ticket.upload_url
     : ticket.upload_url.startsWith("/") ? new URL(ticket.upload_url, new URL(baseUrl(env)).origin).href
     : `${baseUrl(env)}/${ticket.upload_url.replace(/^\/+/, "")}`;
-  const put = await fetch(uploadUrl, { method: "PUT", headers: { Authorization: `Bearer ${env.AI_API_KEY}`, "Content-Type": parsed.contentType }, body: parsed.bytes });
-  const receipt = await put.json().catch(() => ({}));
-  if (!put.ok) throw providerError(put.status, receipt);
+  let put;
+  try {
+    put = await fetch(uploadUrl, { method: "PUT", headers: { Authorization: `Bearer ${env.AI_API_KEY}`, "Content-Type": parsed.contentType }, body: parsed.bytes });
+  } catch (error) {
+    const reason = safeDetail(error?.cause?.code || error?.code || error?.name || error?.message || "network error", env);
+    throw fail(`Could not reach Inferway reference upload${reason ? ` (${reason})` : ""}. Try again.`, 502);
+  }
+  const receiptText = await put.text().catch(() => "");
+  let receipt = {};
+  try { receipt = receiptText ? JSON.parse(receiptText) : {}; } catch { receipt = {}; }
+  if (!put.ok) throw providerError(put.status, receipt, env, receiptText);
   const uploadId = receipt.upload_id || receipt.id || ticket.upload_id;
   if (!uploadId) throw fail("Inferway reference upload did not return an upload ID.", 502);
   return uploadId;
@@ -103,3 +144,4 @@ export async function getGenerationStatus(env, id, mode) {
   return { id, status: state, mode: mode || null, outputUrl: state === "succeeded" ? outputUrl : null, terminal: TERMINAL.has(state), message };
 }
 export function providerConfigured(env) { return Boolean(env.AI_API_KEY); }
+export function providerBaseUrl(env) { return resolveBaseUrl(env); }

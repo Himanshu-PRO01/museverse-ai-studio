@@ -20,7 +20,7 @@ Docs: https://inferway.ai/docs/image · https://inferway.ai/docs/video
 In Cloudflare Pages → project → Settings → Variables and Secrets:
 
 - `AI_API_KEY` — required. Your Inferway API key.
-- `AI_API_BASE_URL` — optional, defaults to `https://api.inferway.ai/v1`.
+- `AI_API_BASE_URL` — optional, defaults to `https://api.inferway.ai/v1`. A malformed or non-Inferway value is ignored automatically and the default is used; `/api/health` reports `providerBaseUrl` and `baseUrlIgnored` for diagnosis.
 - `AI_IMAGE_MODEL`, `AI_VIDEO_MODEL`, `AI_VIDEO_DURATION_SECONDS` — optional overrides.
 
 No `AI_IMAGE_ENDPOINT`/`AI_VIDEO_ENDPOINT` variables are needed. Never commit `.env` or keys; never paste keys into frontend code, GitHub, or chat.
